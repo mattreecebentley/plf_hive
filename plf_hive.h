@@ -92,7 +92,7 @@ namespace plf
 namespace std
 {
 	template <plf::hive_iterator_concept it_type, typename distance_type>
-	void advance(it_type &it, const distance_type distance)
+	constexpr void advance(it_type &it, const distance_type distance)
 	{
 		it.advance(static_cast<typename std::iterator_traits<it_type>::difference_type>(distance));
 	}
@@ -100,7 +100,7 @@ namespace std
 
 
 	template <plf::hive_iterator_concept it_type>
-	[[nodiscard]] it_type next(it_type it, const typename std::iterator_traits<it_type>::difference_type distance = 1)
+	[[nodiscard]] constexpr it_type next(it_type it, const typename std::iterator_traits<it_type>::difference_type distance = 1)
 	{
 		it.advance(distance);
 		return it;
@@ -109,7 +109,7 @@ namespace std
 
 
 	template <plf::hive_iterator_concept it_type>
-	[[nodiscard]] it_type prev(it_type it, const typename std::iterator_traits<it_type>::difference_type distance = 1)
+	[[nodiscard]] constexpr it_type prev(it_type it, const typename std::iterator_traits<it_type>::difference_type distance = 1)
 	{
 		it.advance(-distance);
 		return it;
@@ -118,14 +118,14 @@ namespace std
 
 
 	template <plf::hive_iterator_concept it_type>
-	typename std::iterator_traits<it_type>::difference_type distance(const it_type first, const it_type last)
+	constexpr typename std::iterator_traits<it_type>::difference_type distance(const it_type first, const it_type last)
 	{
 		return first.distance(last);
 	}
 
 
 	template <plf::hive_iterator_concept it_type>
-	typename std::iterator_traits<it_type>::difference_type distance(const std::move_iterator<it_type> first, const std::move_iterator<it_type> last)
+	constexpr typename std::iterator_traits<it_type>::difference_type distance(const std::move_iterator<it_type> first, const std::move_iterator<it_type> last)
 	{
 		return first.base().distance(last.base());
 	}
@@ -134,12 +134,26 @@ namespace std
 
 	// Applies f to every element in [first, last), in order, using plf::for_each_while. Equivalent to: while (first != last) f(*first++); return f;
 	template <plf::hive_forward_iterator_concept it_type, class function_type>
-	function_type for_each(it_type first, const it_type last, function_type f)
+	constexpr function_type for_each(it_type first, const it_type last, function_type f)
 	{
 		plf::for_each_while(first, last, [&f](auto &element) { f(element); return true; });
 		return f;
 	}
 
+
+
+	template <plf::hive_forward_iterator_concept it_type, typename value_type>
+	constexpr value_type accumulate(it_type first, const it_type last, const value_type initial_value)
+	{
+		struct sum_functor
+		{
+			 value_type value;
+			 explicit sum_functor(const value_type initial): value(initial) {}
+			 void operator()(const value_type n) { value += n; }
+		};
+
+		return std::for_each(first, last, sum_functor(initial_value)).value;
+	}
 }
 
 
@@ -3900,19 +3914,19 @@ public:
 
 
 		template <plf::hive_iterator_concept it_type, typename distance_type>
-		friend void std::advance(it_type &it, const distance_type distance);
+		friend constexpr void std::advance(it_type &it, const distance_type distance);
 
 		template <plf::hive_iterator_concept it_type>
-		friend it_type std::next(it_type it, const typename std::iterator_traits<it_type>::difference_type distance);
+		friend constexpr it_type std::next(it_type it, const typename std::iterator_traits<it_type>::difference_type distance);
 
 		template <plf::hive_iterator_concept it_type>
-		friend it_type std::prev(it_type it, const typename std::iterator_traits<it_type>::difference_type distance);
+		friend constexpr it_type std::prev(it_type it, const typename std::iterator_traits<it_type>::difference_type distance);
 
 		template <plf::hive_iterator_concept it_type>
-		friend typename std::iterator_traits<it_type>::difference_type std::distance(const std::move_iterator<it_type> first, const std::move_iterator<it_type> last);
+		friend constexpr typename std::iterator_traits<it_type>::difference_type std::distance(const std::move_iterator<it_type> first, const std::move_iterator<it_type> last);
 
 		template <plf::hive_iterator_concept it_type>
-		friend typename std::iterator_traits<it_type>::difference_type std::distance(const it_type first, const it_type last);
+		friend constexpr typename std::iterator_traits<it_type>::difference_type std::distance(const it_type first, const it_type last);
 
 		template <plf::hive_forward_iterator_concept it_type, class function_type>
 		friend std::pair<it_type, function_type> plf::for_each_while(it_type first, const it_type last, function_type f);
@@ -4136,7 +4150,7 @@ public:
 
 
 	private:
-	
+
 		// Used by cend(), erase() etc:
 		hive_iterator(const group_pointer_type group_p, const aligned_pointer_type element_p, const skipfield_pointer_type skipfield_p) noexcept:
 			group_pointer(group_p),
@@ -4583,19 +4597,19 @@ public:
 		friend class hive;
 
 		template <plf::hive_iterator_concept it_type, typename distance_type>
-		friend void std::advance(it_type &it, const distance_type distance);
+		friend constexpr void std::advance(it_type &it, const distance_type distance);
 
 		template <plf::hive_iterator_concept it_type>
-		friend it_type std::next(it_type it, const typename std::iterator_traits<it_type>::difference_type distance);
+		friend constexpr it_type std::next(it_type it, const typename std::iterator_traits<it_type>::difference_type distance);
 
 		template <plf::hive_iterator_concept it_type>
-		friend it_type std::prev(it_type it, const typename std::iterator_traits<it_type>::difference_type distance);
+		friend constexpr it_type std::prev(it_type it, const typename std::iterator_traits<it_type>::difference_type distance);
 
 		template <plf::hive_iterator_concept it_type>
-		friend typename std::iterator_traits<it_type>::difference_type std::distance(const std::move_iterator<it_type> first, const std::move_iterator<it_type> last);
+		friend constexpr typename std::iterator_traits<it_type>::difference_type std::distance(const std::move_iterator<it_type> first, const std::move_iterator<it_type> last);
 
 		template <plf::hive_iterator_concept it_type>
-		friend typename std::iterator_traits<it_type>::difference_type std::distance(const it_type first, const it_type last);
+		friend constexpr typename std::iterator_traits<it_type>::difference_type std::distance(const it_type first, const it_type last);
 
 
 		hive_reverse_iterator (const hive_reverse_iterator &source) noexcept = default;
