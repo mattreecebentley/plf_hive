@@ -71,7 +71,7 @@ namespace plf
 	// Applies f to the elements in [first, last), in order, until f returns false. Equivalent to: 'while (first != last && f(*first)) ++first; return std::make_pair<it_type, function_type>(std::move(first), std::move(f));'
 	// Faster than iterating, as runs of non-erased elements are found several skipfield nodes at a time. f must not insert into or erase from the hive.
 	template <hive_forward_iterator_concept it_type, class function_type>
-	std::pair<it_type, function_type> for_each_while(it_type first, const it_type last, function_type f)
+	std::pair<it_type, function_type> for_each_while(const it_type &first, const it_type &last, function_type f)
 	{
 		return it_type::visit(first, last, std::move(f));
 	}
@@ -79,11 +79,17 @@ namespace plf
 
 
 	template <class hive_type, class function_type> requires hive_forward_iterator_concept<typename hive_type::iterator>
-	auto for_each_while(hive_type &container, function_type f)
+	std::pair<typename hive_type::iterator, function_type> for_each_while(hive_type &container, function_type f)
 	{
 		return plf::for_each_while(container.begin(), container.end(), std::move(f));
 	}
 
+
+	template <class hive_type, class function_type> requires hive_forward_iterator_concept<typename hive_type::iterator>
+	std::pair<typename hive_type::const_iterator, function_type> for_each_while(const hive_type &container, function_type f)
+	{
+		return plf::for_each_while(container.cbegin(), container.cend(), std::move(f));
+	}
 }
 
 
@@ -118,14 +124,14 @@ namespace std
 
 
 	template <plf::hive_iterator_concept it_type>
-	constexpr typename std::iterator_traits<it_type>::difference_type distance(const it_type first, const it_type last)
+	[[nodiscard]] constexpr typename std::iterator_traits<it_type>::difference_type distance(const it_type first, const it_type last)
 	{
 		return first.distance(last);
 	}
 
 
 	template <plf::hive_iterator_concept it_type>
-	constexpr typename std::iterator_traits<it_type>::difference_type distance(const std::move_iterator<it_type> first, const std::move_iterator<it_type> last)
+	[[nodiscard]] constexpr typename std::iterator_traits<it_type>::difference_type distance(const std::move_iterator<it_type> first, const std::move_iterator<it_type> last)
 	{
 		return first.base().distance(last.base());
 	}
@@ -134,7 +140,7 @@ namespace std
 
 	// Applies f to every element in [first, last), in order, using plf::for_each_while. Equivalent to: while (first != last) f(*first++); return f;
 	template <plf::hive_forward_iterator_concept it_type, class function_type>
-	constexpr function_type for_each(it_type first, const it_type last, function_type f)
+	constexpr function_type for_each(const it_type first, const it_type last, function_type f)
 	{
 		plf::for_each_while(first, last, [&f](auto &element) { f(element); return true; });
 		return f;
@@ -143,17 +149,83 @@ namespace std
 
 
 	template <plf::hive_forward_iterator_concept it_type, typename value_type>
-	constexpr value_type accumulate(it_type first, const it_type last, const value_type initial_value)
+	[[nodiscard]] constexpr value_type accumulate(const it_type first, const it_type last, value_type initial_value)
 	{
 		struct sum_functor
 		{
 			 value_type value;
-			 explicit sum_functor(const value_type initial): value(initial) {}
-			 void operator()(const value_type n) { value += n; }
+			 explicit sum_functor(value_type initial): value(std::move(initial)) {}
+			 void operator()(const value_type &n) { value += n; }
 		};
 
-		return std::for_each(first, last, sum_functor(initial_value)).value;
+		return for_each(first, last, sum_functor(std::move(initial_value))).value;
 	}
+
+
+
+	template <plf::hive_forward_iterator_concept it_type, typename value_type, typename binary_op>
+	[[nodiscard]] constexpr value_type accumulate(const it_type first, const it_type last, value_type initial_value, binary_op operation)
+	{
+		struct op_functor
+		{
+			 value_type value;
+			 binary_op operation;
+			 explicit op_functor(value_type initial, binary_op op): value(std::move(initial)), operation(std::move(op)) {}
+			 void operator()(const value_type &n) { value = operation(std::move(value), n); }
+		};
+
+		return for_each(first, last, op_functor(std::move(initial_value), std::move(operation))).value;
+	}
+
+
+
+	template <plf::hive_forward_iterator_concept it_type, typename value_type>
+	[[nodiscard]] constexpr value_type reduce(const it_type first, const it_type last)
+	{
+		return accumulate(first, last, value_type());
+	}
+
+
+
+	template <plf::hive_forward_iterator_concept it_type, typename value_type>
+	[[nodiscard]] constexpr value_type reduce(const it_type first, const it_type last, value_type initial_value)
+	{
+		return accumulate(first, last, std::move(initial_value));
+	}
+
+
+
+	template <plf::hive_forward_iterator_concept it_type, typename value_type, typename binary_op>
+	[[nodiscard]] constexpr value_type reduce(const it_type first, const it_type last, value_type initial_value, binary_op operation)
+	{
+		return accumulate(first, last, std::move(initial_value), std::move(operation));
+	}
+
+
+
+	template <plf::hive_forward_iterator_concept it_type, typename value_type>
+	[[nodiscard]] constexpr it_type find(const it_type first, const it_type last, const value_type &search_value)
+	{
+		return plf::for_each_while(first, last, [search_value](value_type &element) { return element != search_value; }).first;
+	}
+
+
+
+	template <plf::hive_forward_iterator_concept it_type, typename binary_op>
+	[[nodiscard]] constexpr it_type find_if(const it_type first, const it_type last, binary_op operation)
+	{
+		return plf::for_each_while(first, last, [operation](it_type::value_type &element) { return !operation(element); }).first;
+	}
+
+
+
+	template <plf::hive_forward_iterator_concept it_type, typename binary_op>
+	[[nodiscard]] constexpr it_type find_if_not(const it_type first, const it_type last, binary_op operation)
+	{
+		return plf::for_each_while(first, last, [operation](it_type::value_type &element) { return operation(element); }).first;
+	}
+
+	// Same strategies as above can be used to create optimal visit()-oriented versions of most sequence algorithms in <algorithm>
 }
 
 
@@ -3929,7 +4001,7 @@ public:
 		friend constexpr typename std::iterator_traits<it_type>::difference_type std::distance(const it_type first, const it_type last);
 
 		template <plf::hive_forward_iterator_concept it_type, class function_type>
-		friend std::pair<it_type, function_type> plf::for_each_while(it_type first, const it_type last, function_type f);
+		friend std::pair<it_type, function_type> plf::for_each_while(const it_type &first, const it_type &last, function_type f);
 
 
 		hive_iterator() noexcept = default;
@@ -4174,7 +4246,7 @@ public:
 		// or the start node of a skipblock, which holds the skipblock's length, so adding that node's value skips the whole skipblock. Groups with more
 		// erasures are visited via the skipfield as operator ++ does, as there the branches per word would mispredict too often.
 		template <class function_type>
-		static std::pair<hive_iterator, function_type> visit(const hive_iterator first, const hive_iterator last, function_type f)
+		static std::pair<hive_iterator, function_type> visit(const hive_iterator &first, const hive_iterator &last, function_type f)
 		{
 			if (first == last) [[unlikely]] return {last, std::move(f)}; // Also covers an empty hive, which has no groups
 			assert (first < last);

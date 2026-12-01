@@ -165,6 +165,24 @@ struct small_struct_non_trivial
 
 
 
+struct less_than_this
+{
+	const int comparitor;
+	explicit less_than_this(const unsigned int comp) : comparitor(comp) {}
+	bool operator()(int num) const noexcept { return num < comparitor; }
+};
+
+
+
+struct greater_than_this
+{
+	const int comparitor;
+	explicit greater_than_this(const unsigned int comp) noexcept : comparitor(comp) {}
+	bool operator()(int num) const noexcept { return num > comparitor; }
+};
+
+
+
 
 
 int main()
@@ -224,7 +242,7 @@ int main()
 			{
 				hive<int> i_hive;
 
-				int total = 0, total2 = 0;
+				int total = 0, total2 = 0, total3 = 1;
 				const int comp_value = rand() % 2048;
 
 				for (unsigned int counter = 0; counter != 10000; ++counter)
@@ -232,22 +250,18 @@ int main()
 					const int num = rand() % 2048;
 					total += (num >= comp_value) ? num : 0;
 					total2 += num;
+					total3 = (num >= comp_value) ? num * total3 : total3;
 					i_hive.insert(num);
 				}
 
 				failpass("accumulate overload working", total2 == std::accumulate(i_hive.begin(), i_hive.end(), 0));
 
-				struct less_than_this
-				{
-					const int comparitor;
-					explicit less_than_this(const unsigned int comp) : comparitor(comp) {}
-					bool operator()(int num) { return num < comparitor; }
-				};
-
 				less_than_this less_than_num(comp_value);
 				std::erase_if(i_hive, less_than_num);
 
-				failpass("erase_if overload working", total == std::accumulate(i_hive.begin(), i_hive.end(), 0));
+				failpass("erase_if and reduce overloads working", total == std::reduce(i_hive.begin(), i_hive.end()));
+
+				failpass("accumulate overload 2 working", total3 == std::accumulate(i_hive.begin(), i_hive.end(), 0, std::multiplies<int>()));
 			}
 
 
@@ -816,12 +830,12 @@ int main()
 			failpass("Size after insert test", i_hive.size() == 500000);
 
 
-			hive<int>::iterator found_item = std::find(i_hive.begin(), i_hive.end(), 5000);;
+			hive<int>::iterator found_item = std::find(i_hive.begin(), i_hive.end(), 5000);
 
 			failpass("std::find iterator test", *found_item == 5000);
 
 
-			hive<int>::reverse_iterator found_item2 = std::find(i_hive.rbegin(), i_hive.rend(), 5000);;
+			hive<int>::reverse_iterator found_item2 = std::find(i_hive.rbegin(), i_hive.rend(), 5000);
 
 			failpass("std::find reverse_iterator test", *found_item2 == 5000);
 
@@ -832,6 +846,14 @@ int main()
 			}
 
 			failpass("Erase alternating test", i_hive.size() == 250000);
+
+			found_item = std::find_if(i_hive.begin(), i_hive.end(), greater_than_this(1000));
+			failpass("std::find_if iterator test", *found_item == 1001);
+
+			found_item = std::find_if_not(i_hive.begin(), i_hive.end(), less_than_this(569));
+			failpass("std::find_if_not iterator test", *found_item == 569);
+
+
 
 			do
 			{
