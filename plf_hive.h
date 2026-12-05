@@ -1267,9 +1267,27 @@ private:
 
 				// We always reuse the element at the start of the skipblock, this is also where the free-list information for that skipblock is stored. Get the previous free-list node's index from this memory space, before we write to our element to it. 'Next' index is always the free_list_head in this situation (as represented by the maximum value of the skipfield type) here so we don't need to obtain it:
 				const skipfield_type prev_free_list_index = *pointer_cast<skipfield_pointer_type>(new_location.element_pointer);
-				construct_element(new_location.element_pointer, std::forward<arguments>(parameters) ...);
-				update_skipblock(new_location, prev_free_list_index);
 
+				#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
+					if constexpr (!std::is_nothrow_constructible<element_type, arguments...>::value)
+					{
+						try
+						{
+							construct_element(new_location.element_pointer, std::forward<arguments>(parameters) ...);
+						}
+						catch (...)
+						{
+							*pointer_cast<skipfield_pointer_type>(new_location.element_pointer) = prev_free_list_index; // Restore free-list entry info for previous index
+							throw;
+						}
+					}
+					else
+				#endif
+				{
+					construct_element(new_location.element_pointer, std::forward<arguments>(parameters) ...);
+				}
+
+				update_skipblock(new_location, prev_free_list_index);
 				return new_location;
 			}
 		}
@@ -2828,6 +2846,8 @@ public:
 		size_type memory() const noexcept // Used for checking memory use during benchmarking
 		{
 			size_type memory_use = sizeof(*this); // sizeof hive basic structure
+			if (end_iterator.group_pointer == NULL) return memory_use; // Empty container, no groups
+
 			end_iterator.group_pointer->next_group = unused_groups_head; // temporarily link the active and reserved (unused) groups in order to only have one loop below instead of two
 
 			for(group_pointer_type current = begin_iterator.group_pointer; current != nullptr; current = current->next_group)
