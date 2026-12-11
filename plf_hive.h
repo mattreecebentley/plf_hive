@@ -148,13 +148,15 @@ namespace std
 
 
 
-	template <plf::hive_forward_iterator_concept it_type, typename value_type>
-	[[nodiscard]] constexpr value_type accumulate(const it_type first, const it_type last, value_type initial_value)
+	template <plf::hive_forward_iterator_concept it_type, typename initial_value_type>
+	[[nodiscard]] constexpr typename std::iterator_traits<it_type>::value_type accumulate(const it_type first, const it_type last, initial_value_type initial_value)
 	{
+		typedef typename std::iterator_traits<it_type>::value_type value_type;
+
 		struct sum_functor
 		{
 			 value_type value;
-			 explicit sum_functor(value_type initial): value(std::move(initial)) {}
+			 explicit sum_functor(initial_value_type initial): value(static_cast<value_type>(initial)) {}
 			 void operator()(const value_type &n) { value += n; }
 		};
 
@@ -1277,7 +1279,7 @@ private:
 						}
 						catch (...)
 						{
-							*pointer_cast<skipfield_pointer_type>(new_location.element_pointer) = prev_free_list_index; // Restore free-list entry info for previous index
+                     edit_free_list_head(new_location.element_pointer, prev_free_list_index); // Restore free-list entry info
 							throw;
 						}
 					}
@@ -1335,7 +1337,7 @@ public:
 
 
 	template<typename... arguments>
-	iterator emplace_hint([[maybe_unused]] const_iterator &hint, arguments &&... parameters) // Note: hint is ignored, it exists purely to serve other standard library functions like insert_iterator
+	iterator emplace_hint([[maybe_unused]] const const_iterator &hint, arguments &&... parameters) // Note: hint is ignored, it exists purely to serve other standard library functions like insert_iterator
 	{
 		return emplace_implementation(std::forward<arguments>(parameters) ...);
 	}
@@ -1349,7 +1351,7 @@ public:
 
 
 
-	iterator insert([[maybe_unused]] const_iterator &hint, const element_type &element)
+	iterator insert([[maybe_unused]] const const_iterator &hint, const element_type &element)
 	{
 		return emplace_implementation(element);
 	}
@@ -1363,7 +1365,7 @@ public:
 
 
 
-	iterator insert([[maybe_unused]] const_iterator &hint, element_type &&element)
+	iterator insert([[maybe_unused]] const const_iterator &hint, element_type &&element)
 	{
 		return emplace_implementation(std::move(element));
 	}
@@ -1428,19 +1430,17 @@ private:
 			{
 				const skipfield_type elements_constructed_before_exception = static_cast<skipfield_type>(end_iterator.element_pointer - end_iterator.group_pointer->front());
 
-				if (elements_constructed_before_exception == 0 && end_iterator.group_pointer != begin_iterator.group_pointer) // Exception at the front of a group other than the first: do not leave an empty group at the back, as destroy_group() and destroy_via_skipfield() require a non-empty range. Return the group to the unused groups instead, and make the previous (full) group the back group:
-				{
-					unused_groups_head = end_iterator.group_pointer; // Its next_group still links to the rest of the unused groups
-					end_iterator.group_pointer = end_iterator.group_pointer->previous_group;
-					end_iterator.element_pointer = end_iterator.group_pointer->past_back();
-					end_iterator.skipfield_pointer = end_iterator.group_pointer->skipfield + end_iterator.group_pointer->capacity;
-					end_iterator.group_pointer->next_group = nullptr;
-					return;
-				}
-
 				end_iterator.group_pointer->size = elements_constructed_before_exception;
 				end_iterator.skipfield_pointer = end_iterator.group_pointer->skipfield + elements_constructed_before_exception;
 				total_size += elements_constructed_before_exception;
+
+				if (elements_constructed_before_exception == 0 && begin_iterator.group_pointer != end_iterator.group_pointer)
+				{  // A group cannot be empty in this container unless it's in the unused_groups list or the only active group in the container. Otherwise various functions will fail including destroy_group(). Make the end group the previous (full) group and make this group an unused group:
+					end_iterator.group_pointer = end_iterator.group_pointer->previous_group;
+					end_iterator.element_pointer = end_iterator.group_pointer->past_back();
+					end_iterator.skipfield_pointer = end_iterator.group_pointer->skipfield + end_iterator.group_pointer->capacity;
+				}
+
 				unused_groups_head = end_iterator.group_pointer->next_group;
 				end_iterator.group_pointer->next_group = nullptr;
 			}
@@ -2843,7 +2843,7 @@ public:
 
 
 	#ifdef PLF_BENCH_H
-		size_type memory() const noexcept // Used for checking memory use during benchmarking
+		size_type memory() noexcept // Used for checking memory use during benchmarking
 		{
 			size_type memory_use = sizeof(*this); // sizeof hive basic structure
 			if (end_iterator.group_pointer == NULL) return memory_use; // Empty container, no groups
@@ -2867,7 +2867,7 @@ private:
 	// get all elements contiguous in memory and shrink to fit, remove erasures and free lists. Invalidates all iterators and pointers to elements.
 	void consolidate(const skipfield_type new_min, const skipfield_type new_max)
 	{
-		hive temp(plf::hive_limits(new_min, new_max));
+		hive temp(plf::hive_limits(new_min, new_max), get_allocator());
 		temp.reserve(total_size);
 		temp.end_iterator.group_pointer->next_group = temp.unused_groups_head;
 
@@ -3086,6 +3086,8 @@ public:
 		}
 		else // Allocator isn't propagatable so move/copy elements from source and deallocate the source's blocks - could throw here:
 		{
+			blank();
+
 			if constexpr (!(std::is_move_constructible<element_type>::value && std::is_move_assignable<element_type>::value))
 			{
 				range_assign(source.begin_iterator, source.total_size);
@@ -3756,6 +3758,33 @@ private:
 
 
 
+	void sort_via_tuples(tuple_pointer_type sort_array, const tuple_pointer_type end)
+	{
+		size_type index = 0;
+
+		for (tuple_pointer_type current_tuple = sort_array; current_tuple != end; ++current_tuple, ++index)
+		{
+			if (current_tuple->original_index != index)
+			{
+				element_type end_value = std::move(*(current_tuple->original_location));
+				size_type destination_index = index;
+				size_type source_index = current_tuple->original_index;
+
+				do
+				{
+					*(sort_array[destination_index].original_location) = std::move(*(sort_array[source_index].original_location));
+					destination_index = source_index;
+					source_index = sort_array[destination_index].original_index;
+					sort_array[destination_index].original_index = destination_index;
+				} while (source_index != index);
+
+				*(sort_array[destination_index].original_location) = std::move(end_value);
+			}
+		}
+	}
+
+
+
 public:
 
 	template <class comparison_function = std::less<element_type>>
@@ -3784,9 +3813,37 @@ public:
 				uninitialized_copy(begin_iterator, end_iterator, sort_array);
 			}
 
-			std::sort(sort_array, end, compare);
 
-			iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array));
+			#ifdef PLF_EXCEPTIONS_SUPPORT
+				if constexpr (!std::is_trivially_copyable<element_type>::value)
+				{
+					try
+					{
+						std::sort(sort_array, end, compare);
+						iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array));
+					}
+					catch(...)
+					{
+						// destroy the temporary:
+						if constexpr (!std::is_trivially_destructible<element_type>::value)
+						{
+							for (pointer current = sort_array; current != end; ++current)
+							{
+								std::allocator_traits<allocator_type>::destroy(*this, current);
+							}
+						}
+
+						if (need_to_allocate) std::allocator_traits<allocator_type>::deallocate(*this, sort_array, total_size);
+						throw;
+					}
+				}
+				else
+			#endif
+			{
+				std::sort(sort_array, end, compare);
+				iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array));
+			}
+
 
 			if constexpr (!std::is_trivially_destructible<element_type>::value)
 			{
@@ -3796,10 +3853,7 @@ public:
 				}
 			}
 
-			if (need_to_allocate)
-			{
-				std::allocator_traits<allocator_type>::deallocate(*this, sort_array, total_size);
-			}
+			if (need_to_allocate) std::allocator_traits<allocator_type>::deallocate(*this, sort_array, total_size);
 		}
  		else
 		{
@@ -3818,32 +3872,28 @@ public:
 			std::sort(sort_array, tuple_pointer, sort_dereferencer<comparison_function>(compare));
 
 			// Sort the actual elements via the tuple array:
-			size_type index = 0;
-
-			for (tuple_pointer_type current_tuple = sort_array; current_tuple != tuple_pointer; ++current_tuple, ++index)
-			{
-				if (current_tuple->original_index != index)
+			#ifdef PLF_EXCEPTIONS_SUPPORT
+				if constexpr (!std::is_trivially_copyable<element_type>::value)
 				{
-					element_type end_value = std::move(*(current_tuple->original_location));
-					size_type destination_index = index;
-					size_type source_index = current_tuple->original_index;
-
-					do
+					try
 					{
-						*(sort_array[destination_index].original_location) = std::move(*(sort_array[source_index].original_location));
-						destination_index = source_index;
-						source_index = sort_array[destination_index].original_index;
-						sort_array[destination_index].original_index = destination_index;
-					} while (source_index != index);
-
-					*(sort_array[destination_index].original_location) = std::move(end_value);
+			         sort_via_tuples(sort_array, tuple_pointer);
+					}
+					catch(...)
+					{
+						// destroy the temporary:
+						if (need_to_allocate) std::allocator_traits<tuple_allocator_type>::deallocate(tuple_allocator, sort_array, total_size);
+						throw;
+					}
 				}
+				else
+			#endif
+			{
+	         sort_via_tuples(sort_array, tuple_pointer);
 			}
 
-			if (need_to_allocate)
-			{
-				std::allocator_traits<tuple_allocator_type>::deallocate(tuple_allocator, sort_array, total_size);
-			}
+
+			if (need_to_allocate) std::allocator_traits<tuple_allocator_type>::deallocate(tuple_allocator, sort_array, total_size);
 		}
 	}
 
@@ -4736,7 +4786,6 @@ public:
 		hive_reverse_iterator& operator = (const hive_iterator<is_const_r> &source) noexcept
 		{
 			current = source;
-			++current;
 			return *this;
 		}
 
@@ -4745,7 +4794,6 @@ public:
 		hive_reverse_iterator& operator = (const hive_iterator<false> &source) noexcept
 		{
 			current = source;
-			++current;
 			return *this;
 		}
 
@@ -4810,7 +4858,7 @@ public:
 
 		pointer operator -> () const noexcept
 		{
-			return pointer_cast<pointer>(--iterator(current).element_pointer);
+			return &*--iterator(current);
 		}
 
 
