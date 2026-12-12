@@ -528,12 +528,39 @@ private:
 	{
 		if (size != 0)
 		{
-			reserve(size);
-			end_iterator.group_pointer->next_group = unused_groups_head;
-			range_fill_unused_groups(size, it, 0, nullptr, begin_iterator.group_pointer);
+			#ifdef PLF_EXCEPTIONS_SUPPORT
+				try
+				{
+					reserve(size);
+					end_iterator.group_pointer->next_group = unused_groups_head;
+					range_fill_unused_groups(size, it, 0, nullptr, begin_iterator.group_pointer);
+				}
+				catch(...)
+				{
+					destroy_all_data();
+					throw;
+				}
+			#else
+				reserve(size);
+				end_iterator.group_pointer->next_group = unused_groups_head;
+				range_fill_unused_groups(size, it, 0, nullptr, begin_iterator.group_pointer);
+			#endif
 		}
 	}
 
+
+
+	// For matching input-only ranges:
+	template <typename range_type>
+	static constexpr bool is_single_pass_range = std::ranges::input_range<range_type> && !std::ranges::forward_range<range_type>;
+
+
+
+	template <class iterator_type, class iterator_type2>
+	void range_insert_slow (iterator_type first, const iterator_type2 last) // for input-only ranges - different types in order to match sentinels in ranges
+	{
+		for (; first != last; ++first) insert(*first);
+	}
 
 
 public:
@@ -692,9 +719,23 @@ public:
 
 		if (fill_number != 0)
 		{
-			reserve(fill_number);
-			end_iterator.group_pointer->next_group = unused_groups_head;
-			fill_unused_groups(fill_number, element, 0, nullptr, begin_iterator.group_pointer);
+			#ifdef PLF_EXCEPTIONS_SUPPORT
+				try
+				{
+					reserve(fill_number);
+					end_iterator.group_pointer->next_group = unused_groups_head;
+					fill_unused_groups(fill_number, element, 0, nullptr, begin_iterator.group_pointer);
+				}
+				catch(...)
+				{
+					destroy_all_data();
+					throw;
+				}
+			#else
+				reserve(fill_number);
+				end_iterator.group_pointer->next_group = unused_groups_head;
+				fill_unused_groups(fill_number, element, 0, nullptr, begin_iterator.group_pointer);
+			#endif
 		}
 	}
 
@@ -737,7 +778,20 @@ public:
 		tuple_allocator(*this)
 	{
 		check_capacities_conformance(block_limits);
-		assign<iterator_type>(first, last);
+
+		#ifdef PLF_EXCEPTIONS_SUPPORT
+			try
+			{
+				assign<iterator_type>(first, last);
+			}
+			catch(...)
+			{
+				destroy_all_data();
+				throw;
+			}
+		#else
+			assign<iterator_type>(first, last);
+		#endif
 	}
 
 
@@ -793,7 +847,27 @@ public:
 		tuple_allocator(*this)
 	{
 		check_capacities_conformance(block_limits);
-		reserve_and_range_fill(static_cast<size_type>(std::ranges::distance(rg)), std::ranges::begin(rg));
+
+		if constexpr (!is_single_pass_range<range_type>)
+		{
+			reserve_and_range_fill(static_cast<size_type>(std::ranges::distance(rg)), std::ranges::begin(rg));
+		}
+		else
+		{
+			#ifdef PLF_EXCEPTIONS_SUPPORT
+				try
+				{
+					range_insert_slow(std::ranges::begin(rg), std::ranges::end(rg));
+				}
+				catch(...)
+				{
+					destroy_all_data();
+					throw;
+				}
+			#else
+				range_insert_slow(std::ranges::begin(rg), std::ranges::end(rg));
+			#endif
+		}
 	}
 
 
@@ -1279,7 +1353,7 @@ private:
 						}
 						catch (...)
 						{
-                     edit_free_list_head(new_location.element_pointer, prev_free_list_index); // Restore free-list entry info
+							edit_free_list_head(new_location.element_pointer, prev_free_list_index); // Restore free-list entry info
 							throw;
 						}
 					}
@@ -1302,13 +1376,15 @@ private:
 				{
 					try
 					{
-						construct_element(end_iterator.element_pointer++, std::forward<arguments>(parameters) ...);
+						construct_element(end_iterator.element_pointer, std::forward<arguments>(parameters) ...);
 					}
 					catch (...)
 					{
 						reset();
 						throw;
 					}
+
+					++end_iterator.element_pointer;
 				}
 				else
 			#endif
@@ -1435,7 +1511,7 @@ private:
 				total_size += elements_constructed_before_exception;
 
 				if (elements_constructed_before_exception == 0 && begin_iterator.group_pointer != end_iterator.group_pointer)
-				{  // A group cannot be empty in this container unless it's in the unused_groups list or the only active group in the container. Otherwise various functions will fail including destroy_group(). Make the end group the previous (full) group and make this group an unused group:
+				{	// A group cannot be empty in this container unless it's in the unused_groups list or the only active group in the container. Otherwise various functions will fail including destroy_group(). Make the end group the previous (full) group and make this group an unused group:
 					end_iterator.group_pointer = end_iterator.group_pointer->previous_group;
 					end_iterator.element_pointer = end_iterator.group_pointer->past_back();
 					end_iterator.skipfield_pointer = end_iterator.group_pointer->skipfield + end_iterator.group_pointer->capacity;
@@ -1996,6 +2072,21 @@ private:
 
 
 
+	template <class iterator_type>
+	void range_insert_slow (iterator_type first, const iterator_type last) // for input-only ranges
+	{
+		for (; first != last; ++first) insert(*first);
+	}
+
+
+
+	template <typename iterator_type>
+	using category_type = typename std::iterator_traits<iterator_type>::iterator_category;
+
+	template <typename iterator_type>
+	static constexpr bool is_input_only_iterator = std::is_convertible<category_type<iterator_type>, std::input_iterator_tag>::value && !std::is_convertible<category_type<iterator_type>, std::forward_iterator_tag>::value;
+
+
 public:
 
 	// Range insert:
@@ -2003,7 +2094,14 @@ public:
 	template <class iterator_type>
 	void insert(const typename std::enable_if_t<!std::numeric_limits<std::decay_t<iterator_type>>::is_integer, iterator_type> &first, const iterator_type &last)
 	{
-		range_insert(first, static_cast<size_type>(std::distance(first, last)));
+		if constexpr (!is_input_only_iterator<iterator_type>)
+		{
+			range_insert(first, static_cast<size_type>(std::distance(first, last)));
+		}
+		else
+		{
+			range_insert_slow(first, last);
+		}
 	}
 
 
@@ -2013,7 +2111,14 @@ public:
  	template <class iterator_type>
  	void insert(const std::move_iterator<iterator_type> first, const std::move_iterator<iterator_type> last)
  	{
- 		range_insert(first, static_cast<size_type>(std::distance(first.base(), last.base())));
+		if constexpr (!is_input_only_iterator<iterator_type>)
+		{
+	 		range_insert(first, static_cast<size_type>(std::distance(first.base(), last.base())));
+		}
+		else
+		{
+			range_insert_slow(first, last);
+		}
  	}
 
 
@@ -2030,7 +2135,14 @@ public:
 	template<hive_compatible_range<element_type> range_type>
 	void insert_range(range_type &&the_range)
 	{
-		range_insert(std::ranges::begin(the_range), static_cast<size_type>(std::ranges::distance(the_range)));
+		if constexpr (!is_single_pass_range<range_type>)
+		{
+			range_insert(std::ranges::begin(the_range), static_cast<size_type>(std::ranges::distance(the_range)));
+		}
+		else
+		{
+			range_insert_slow(std::ranges::begin(the_range), std::ranges::end(the_range));
+		}
 	}
 
 
@@ -2775,6 +2887,15 @@ private:
 
 
 
+	template <class iterator_type>
+	void range_assign_slow(iterator_type first, const iterator_type last)
+	{
+		clear();
+		range_insert_slow(first, last);
+	}
+
+
+
 public:
 
 	// Range assign:
@@ -2782,7 +2903,14 @@ public:
 	template <class iterator_type>
 	void assign(const typename std::enable_if_t<!std::numeric_limits<std::decay_t<iterator_type>>::is_integer, iterator_type> &first, const iterator_type &last)
 	{
-		range_assign(first, static_cast<size_type>(std::distance(first, last)));
+		if constexpr (!is_input_only_iterator<iterator_type>)
+		{
+			range_assign(first, static_cast<size_type>(std::distance(first, last)));
+		}
+		else
+		{
+			range_assign_slow(first, last);
+		}
 	}
 
 
@@ -2792,7 +2920,14 @@ public:
 	template <class iterator_type>
 	void assign (const std::move_iterator<iterator_type> first, const std::move_iterator<iterator_type> last)
 	{
-		range_assign(first, static_cast<size_type>(std::distance(first.base(),last.base())));
+		if constexpr (!is_input_only_iterator<iterator_type>)
+		{
+			range_assign(first, static_cast<size_type>(std::distance(first.base(),last.base())));
+		}
+		else
+		{
+			range_assign_slow(first, last);
+		}
 	}
 
 
@@ -2809,7 +2944,14 @@ public:
 	template<hive_compatible_range<element_type> range_type>
 	void assign_range(range_type &&the_range)
 	{
-		range_assign(std::ranges::begin(the_range), static_cast<size_type>(std::ranges::distance(the_range)));
+		if constexpr (!is_single_pass_range<range_type>)
+		{
+			range_assign(std::ranges::begin(the_range), static_cast<size_type>(std::ranges::distance(the_range)));
+		}
+		else
+		{
+			range_assign_slow(std::ranges::begin(the_range), std::ranges::end(the_range));
+		}
 	}
 
 
@@ -3804,45 +3946,49 @@ public:
 
 			const pointer end = sort_array + total_size;
 
-			if constexpr ((!std::is_trivially_copy_constructible<element_type>::value && std::is_nothrow_move_constructible<element_type>::value) || std::is_nothrow_copy_constructible<element_type>::value)
-			{
-				iterator::visit(begin_iterator, end_iterator, sort_array_constructor(*this, sort_array)); // visit() finds runs of non-erased elements faster than iterating
-			}
-			else // A copy may throw
-			{
-				uninitialized_copy(begin_iterator, end_iterator, sort_array);
-			}
-
-
 			#ifdef PLF_EXCEPTIONS_SUPPORT
-				if constexpr (!std::is_trivially_copyable<element_type>::value)
+				if constexpr (!(std::is_nothrow_move_constructible<element_type>::value || std::is_nothrow_copy_constructible<element_type>::value))
 				{
 					try
 					{
-						std::sort(sort_array, end, compare);
-						iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array));
+						uninitialized_copy(begin_iterator, end_iterator, sort_array); // A copy may throw
 					}
 					catch(...)
 					{
-						// destroy the temporary:
-						if constexpr (!std::is_trivially_destructible<element_type>::value)
-						{
-							for (pointer current = sort_array; current != end; ++current)
-							{
-								std::allocator_traits<allocator_type>::destroy(*this, current);
-							}
-						}
-
 						if (need_to_allocate) std::allocator_traits<allocator_type>::deallocate(*this, sort_array, total_size);
 						throw;
 					}
 				}
 				else
+			#else
+				iterator::visit(begin_iterator, end_iterator, sort_array_constructor(*this, sort_array)); // visit() finds runs of non-erased elements faster than iterating
 			#endif
-			{
+
+
+			#ifdef PLF_EXCEPTIONS_SUPPORT
+				try
+				{
+					std::sort(sort_array, end, compare); // Even if type is nothrow_assignable, the compare function may throw
+					iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array));
+				}
+				catch(...)
+				{
+					// destroy the temporary:
+					if constexpr (!std::is_trivially_destructible<element_type>::value)
+					{
+						for (pointer current = sort_array; current != end; ++current)
+						{
+							std::allocator_traits<allocator_type>::destroy(*this, current);
+						}
+					}
+
+					if (need_to_allocate) std::allocator_traits<allocator_type>::deallocate(*this, sort_array, total_size);
+					throw;
+				}
+			#else
 				std::sort(sort_array, end, compare);
 				iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array));
-			}
+			#endif
 
 
 			if constexpr (!std::is_trivially_destructible<element_type>::value)
@@ -3868,29 +4014,26 @@ public:
 			// Construct pointers to all elements in the sequence:
 			const tuple_pointer_type tuple_pointer = iterator::visit(begin_iterator, end_iterator, sort_tuple_constructor(tuple_allocator, sort_array)).second.tuple_pointer;
 
-			// Now, sort the pointers by the values they point to:
-			std::sort(sort_array, tuple_pointer, sort_dereferencer<comparison_function>(compare));
 
-			// Sort the actual elements via the tuple array:
 			#ifdef PLF_EXCEPTIONS_SUPPORT
-				if constexpr (!std::is_trivially_copyable<element_type>::value)
+				try
 				{
-					try
-					{
-			         sort_via_tuples(sort_array, tuple_pointer);
-					}
-					catch(...)
-					{
-						// destroy the temporary:
-						if (need_to_allocate) std::allocator_traits<tuple_allocator_type>::deallocate(tuple_allocator, sort_array, total_size);
-						throw;
-					}
+					// Now, sort the pointers by the values they point to:
+					std::sort(sort_array, tuple_pointer, sort_dereferencer<comparison_function>(compare)); // comparator may throw
+
+					// Sort the actual elements via the tuple array:
+					sort_via_tuples(sort_array, tuple_pointer);
 				}
-				else
+				catch(...)
+				{
+					// destroy the temporary:
+					if (need_to_allocate) std::allocator_traits<tuple_allocator_type>::deallocate(tuple_allocator, sort_array, total_size);
+					throw;
+				}
+			#else
+				std::sort(sort_array, tuple_pointer, sort_dereferencer<comparison_function>(compare));
+				sort_via_tuples(sort_array, tuple_pointer);
 			#endif
-			{
-	         sort_via_tuples(sort_array, tuple_pointer);
-			}
 
 
 			if (need_to_allocate) std::allocator_traits<tuple_allocator_type>::deallocate(tuple_allocator, sort_array, total_size);
