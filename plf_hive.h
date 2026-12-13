@@ -1504,13 +1504,13 @@ private:
 		#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
 			if constexpr ((!std::is_copy_constructible<element_type>::value && !std::is_nothrow_move_constructible<element_type>::value) || !std::is_nothrow_copy_constructible<element_type>::value) // to avoid unnecessary codegen, since this function will never be called if this line isn't true
 			{
-				const skipfield_type elements_constructed_before_exception = static_cast<skipfield_type>(end_iterator.element_pointer - end_iterator.group_pointer->front());
+				const skipfield_type total_elements_in_group = static_cast<skipfield_type>(end_iterator.element_pointer - end_iterator.group_pointer->front()); // We can make the assumption that there are no erased element 'gaps' in the group because these are filled up (or absent) in any of the functions calling fill prior to the call
+				const skipfield_type previous_size = end_iterator.group_pointer->size;
+				end_iterator.group_pointer->size = total_elements_in_group;
+				end_iterator.skipfield_pointer = end_iterator.group_pointer->skipfield + total_elements_in_group;
+				total_size += total_elements_in_group - previous_size;
 
-				end_iterator.group_pointer->size = elements_constructed_before_exception;
-				end_iterator.skipfield_pointer = end_iterator.group_pointer->skipfield + elements_constructed_before_exception;
-				total_size += elements_constructed_before_exception;
-
-				if (elements_constructed_before_exception == 0 && begin_iterator.group_pointer != end_iterator.group_pointer)
+				if (total_elements_in_group == 0 && begin_iterator.group_pointer != end_iterator.group_pointer)
 				{	// A group cannot be empty in this container unless it's in the unused_groups list or the only active group in the container. Otherwise various functions will fail including destroy_group(). Make the end group the previous (full) group and make this group an unused group:
 					end_iterator.group_pointer = end_iterator.group_pointer->previous_group;
 					end_iterator.element_pointer = end_iterator.group_pointer->past_back();
@@ -1655,20 +1655,22 @@ private:
 		for (end_iterator.group_pointer = current_group; end_iterator.group_pointer->capacity < size; end_iterator.group_pointer = end_iterator.group_pointer->next_group)
 		{
 			const skipfield_type capacity = end_iterator.group_pointer->capacity;
-			end_iterator.group_pointer->reset(capacity, end_iterator.group_pointer->next_group, previous_group, group_number++);
+			end_iterator.group_pointer->reset(0, end_iterator.group_pointer->next_group, previous_group, group_number++);
 			previous_group = end_iterator.group_pointer;
 			size -= static_cast<size_type>(capacity);
 			end_iterator.element_pointer = end_iterator.group_pointer->front();
 			fill(element, capacity);
+			end_iterator.group_pointer->size = capacity;
 		}
 
-		// Deal with final group (partial fill). It stays linked to the rest of the unused groups until the fill is done, so that recover_from_partial_fill() does not lose them if an exception is thrown:
-		end_iterator.group_pointer->reset(static_cast<skipfield_type>(size), end_iterator.group_pointer->next_group, previous_group, group_number);
+		// Deal with final group (partial fill)
+		end_iterator.group_pointer->reset(0, end_iterator.group_pointer->next_group, previous_group, group_number);
 		end_iterator.element_pointer = end_iterator.group_pointer->front();
 		end_iterator.skipfield_pointer = end_iterator.group_pointer->skipfield + size;
 		fill(element, static_cast<skipfield_type>(size));
 		unused_groups_head = end_iterator.group_pointer->next_group;
 		end_iterator.group_pointer->next_group = nullptr;
+		end_iterator.group_pointer->size = static_cast<skipfield_type>(size);
 	}
 
 
@@ -1959,20 +1961,22 @@ private:
 		for (end_iterator.group_pointer = current_group; end_iterator.group_pointer->capacity < size; end_iterator.group_pointer = end_iterator.group_pointer->next_group)
 		{
 			const skipfield_type capacity = end_iterator.group_pointer->capacity;
-			end_iterator.group_pointer->reset(capacity, end_iterator.group_pointer->next_group, previous_group, group_number++);
+			end_iterator.group_pointer->reset(0, end_iterator.group_pointer->next_group, previous_group, group_number++);
 			previous_group = end_iterator.group_pointer;
 			size -= static_cast<size_type>(capacity);
 			end_iterator.element_pointer = end_iterator.group_pointer->front();
 			range_fill(it, capacity);
+			end_iterator.group_pointer->size = capacity;
 		}
 
-		// Deal with final group (partial fill). It stays linked to the rest of the unused groups until the fill is done, so that recover_from_partial_fill() does not lose them if an exception is thrown:
-		end_iterator.group_pointer->reset(static_cast<skipfield_type>(size), end_iterator.group_pointer->next_group, previous_group, group_number);
+		// Deal with final group (partial fill)
+		end_iterator.group_pointer->reset(0, end_iterator.group_pointer->next_group, previous_group, group_number);
 		end_iterator.element_pointer = end_iterator.group_pointer->front();
 		end_iterator.skipfield_pointer = end_iterator.group_pointer->skipfield + size;
 		range_fill(it, static_cast<skipfield_type>(size));
 		unused_groups_head = end_iterator.group_pointer->next_group;
 		end_iterator.group_pointer->next_group = nullptr;
+		end_iterator.group_pointer->size = static_cast<skipfield_type>(size);
 	}
 
 
@@ -2759,6 +2763,8 @@ private:
 			return;
 		}
 
+		if constexpr (!std::is_copy_assignable<element_type>::value) clear(); // This allows the first branch below to be taken, which avoids assignment
+
 		if (total_size == 0)
 		{
 			prepare_groups_for_assign(size);
@@ -2988,7 +2994,7 @@ public:
 		size_type memory() noexcept // Used for checking memory use during benchmarking
 		{
 			size_type memory_use = sizeof(*this); // sizeof hive basic structure
-			if (end_iterator.group_pointer == NULL) return memory_use; // Empty container, no groups
+			if (end_iterator.group_pointer == nullptr) return memory_use; // Empty container, no groups
 
 			end_iterator.group_pointer->next_group = unused_groups_head; // temporarily link the active and reserved (unused) groups in order to only have one loop below instead of two
 
@@ -3013,7 +3019,7 @@ private:
 		temp.reserve(total_size);
 		temp.end_iterator.group_pointer->next_group = temp.unused_groups_head;
 
-		if constexpr (!std::is_trivially_copyable<element_type>::value && std::is_nothrow_move_constructible<element_type>::value)
+		if constexpr (!std::is_trivially_copy_constructible<element_type>::value && std::is_nothrow_move_constructible<element_type>::value)
 		{
 			temp.range_fill_unused_groups(total_size, std::make_move_iterator(begin_iterator), 0, nullptr, temp.begin_iterator.group_pointer);
 		}
@@ -3182,7 +3188,7 @@ private:
 	{
 		destroy_all_data();
 
-		if constexpr ((std::is_trivially_copyable<allocator_type>::value || std::allocator_traits<allocator_type>::is_always_equal::value) && std::is_trivially_copyable<group_pointer_type>::value)
+		if constexpr (std::is_trivially_copyable<allocator_type>::value && std::allocator_traits<allocator_type>::is_always_equal::value && std::allocator_traits<allocator_type>::propagate_on_container_move_assignment::value && std::is_trivially_copyable<group_pointer_type>::value)
 		{
 			std::memcpy(static_cast<void *>(this), static_cast<void *>(&source), sizeof(hive));
 		}
@@ -3927,6 +3933,23 @@ private:
 
 
 
+	#if defined(PLF_TYPE_TRAITS_SUPPORT) && defined(PLF_MOVE_SEMANTICS_SUPPORT)
+		// Dispatch to copying when possible, otherwise move. The uninitialized
+		// helpers provide cleanup for partially constructed destinations.
+		void sort_array_uninitialized_construct(const iterator first, const iterator last, const pointer destination, const std::true_type)
+		{
+			plf::uninitialized_copy(first, last, destination, static_cast<allocator_type &>(*this));
+		}
+
+
+		void sort_array_uninitialized_construct(const iterator first, const iterator last, const pointer destination, const std::false_type)
+		{
+			plf::uninitialized_move(first, last, destination, static_cast<allocator_type &>(*this));
+		}
+	#endif
+
+
+
 public:
 
 	template <class comparison_function = std::less<element_type>>
@@ -3951,7 +3974,7 @@ public:
 				{
 					try
 					{
-						uninitialized_copy(begin_iterator, end_iterator, sort_array); // A copy may throw
+						sort_array_uninitialized_construct(begin_iterator, end_iterator, sort_array, std::is_copy_constructible<element_type>());
 					}
 					catch(...)
 					{
@@ -4005,19 +4028,15 @@ public:
 		{
 			item_index_tuple *sort_array = pointer_cast<item_index_tuple *>(get_free_space<item_index_tuple>());
 			const bool need_to_allocate = (sort_array == nullptr);
-
-			if (need_to_allocate)
-			{
-				sort_array = std::allocator_traits<tuple_allocator_type>::allocate(tuple_allocator, total_size, end_iterator.skipfield_pointer);
-			}
-
-			// Construct pointers to all elements in the sequence:
-			const tuple_pointer_type tuple_pointer = iterator::visit(begin_iterator, end_iterator, sort_tuple_constructor(tuple_allocator, sort_array)).second.tuple_pointer;
+			if (need_to_allocate) sort_array = std::allocator_traits<tuple_allocator_type>::allocate(tuple_allocator, total_size, end_iterator.skipfield_pointer);
 
 
 			#ifdef PLF_EXCEPTIONS_SUPPORT
 				try
 				{
+					// Construct pointers to all elements in the sequence:
+					const tuple_pointer_type tuple_pointer = iterator::visit(begin_iterator, end_iterator, sort_tuple_constructor(tuple_allocator, sort_array)).second.tuple_pointer;
+
 					// Now, sort the pointers by the values they point to:
 					std::sort(sort_array, tuple_pointer, sort_dereferencer<comparison_function>(compare)); // comparator may throw
 
@@ -4031,6 +4050,7 @@ public:
 					throw;
 				}
 			#else
+				const tuple_pointer_type tuple_pointer = iterator::visit(begin_iterator, end_iterator, sort_tuple_constructor(tuple_allocator, sort_array)).second.tuple_pointer;
 				std::sort(sort_array, tuple_pointer, sort_dereferencer<comparison_function>(compare));
 				sort_via_tuples(sort_array, tuple_pointer);
 			#endif
@@ -4086,7 +4106,7 @@ public:
 	{
 		assert(&source != this);
 
-		if constexpr (std::allocator_traits<allocator_type>::is_always_equal::value && std::is_trivially_copyable<group_pointer_type>::value) // if all pointer types are trivial we can just copy using memcpy - avoids constructors/destructors etc and is faster
+		if constexpr (std::is_trivially_copyable<allocator_type>::value && std::allocator_traits<allocator_type>::is_always_equal::value && std::allocator_traits<allocator_type>::propagate_on_container_move_assignment::value && std::is_trivially_copyable<group_pointer_type>::value) // if pointer types are trivial we can just copy using memcpy - avoids constructors/destructors etc and is faster
 		{
 			char temp[sizeof(hive)];
 			std::memcpy(static_cast<void *>(&temp), static_cast<void *>(this), sizeof(hive));
@@ -4366,9 +4386,9 @@ public:
 		{
 			assert(group_pointer != nullptr);
 
-			if (--skipfield_pointer >= group_pointer->skipfield) // ie. not already at beginning of group prior to decrementation
+			if (skipfield_pointer > group_pointer->skipfield) // ie. not already at beginning of group prior to decrementation
 			{
-				element_pointer -= static_cast<size_type>(*skipfield_pointer) + 1u;
+				element_pointer -= static_cast<size_type>(*--skipfield_pointer) + 1u;
 				if ((skipfield_pointer -= *skipfield_pointer) >= group_pointer->skipfield) return *this; // ie. skipfield jump value does not takes us beyond beginning of group
 			}
 
@@ -4873,7 +4893,7 @@ public:
 		struct hive_iterator_tag {};
 		typedef std::bidirectional_iterator_tag 	iterator_category;
 		typedef std::bidirectional_iterator_tag 	iterator_concept;
-		typedef iterator 									iterator_type;
+		typedef hive_iterator<is_const_r>	iterator_type;
 		typedef typename hive::value_type 		value_type;
 		typedef typename hive::difference_type	difference_type;
 		typedef typename std::conditional<is_const_r, typename hive::const_pointer, typename hive::pointer>::type		pointer;
