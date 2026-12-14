@@ -149,15 +149,15 @@ namespace std
 
 
 	template <plf::hive_forward_iterator_concept it_type, typename initial_value_type>
-	[[nodiscard]] constexpr typename std::iterator_traits<it_type>::value_type accumulate(const it_type first, const it_type last, initial_value_type initial_value)
+	[[nodiscard]] constexpr initial_value_type accumulate(const it_type first, const it_type last, initial_value_type initial_value)
 	{
-		typedef typename std::iterator_traits<it_type>::value_type value_type;
+		typedef typename std::iterator_traits<it_type>::value_type element_value_type;
 
 		struct sum_functor
 		{
-			 value_type value;
-			 explicit sum_functor(initial_value_type initial): value(static_cast<value_type>(initial)) {}
-			 void operator()(const value_type &n) { value += n; }
+			 initial_value_type value;
+			 explicit sum_functor(initial_value_type initial): value(std::move(initial)) {}
+			 void operator()(const element_value_type &n) { value = std::move(value) + n; }
 		};
 
 		return for_each(first, last, sum_functor(std::move(initial_value))).value;
@@ -168,12 +168,14 @@ namespace std
 	template <plf::hive_forward_iterator_concept it_type, typename value_type, typename binary_op>
 	[[nodiscard]] constexpr value_type accumulate(const it_type first, const it_type last, value_type initial_value, binary_op operation)
 	{
+		typedef typename std::iterator_traits<it_type>::value_type element_value_type;
+
 		struct op_functor
 		{
 			 value_type value;
 			 binary_op operation;
 			 explicit op_functor(value_type initial, binary_op op): value(std::move(initial)), operation(std::move(op)) {}
-			 void operator()(const value_type &n) { value = operation(std::move(value), n); }
+			 void operator()(const element_value_type &n) { value = operation(std::move(value), n); }
 		};
 
 		return for_each(first, last, op_functor(std::move(initial_value), std::move(operation))).value;
@@ -181,10 +183,10 @@ namespace std
 
 
 
-	template <plf::hive_forward_iterator_concept it_type, typename value_type>
-	[[nodiscard]] constexpr value_type reduce(const it_type first, const it_type last)
+	template <plf::hive_forward_iterator_concept it_type>
+	[[nodiscard]] constexpr typename std::iterator_traits<it_type>::value_type reduce(const it_type first, const it_type last)
 	{
-		return accumulate(first, last, value_type());
+		return accumulate(first, last, typename std::iterator_traits<it_type>::value_type());
 	}
 
 
@@ -208,7 +210,7 @@ namespace std
 	template <plf::hive_forward_iterator_concept it_type, typename value_type>
 	[[nodiscard]] constexpr it_type find(const it_type first, const it_type last, const value_type &search_value)
 	{
-		return plf::for_each_while(first, last, [search_value](value_type &element) { return element != search_value; }).first;
+		return plf::for_each_while(first, last, [&search_value](typename std::iterator_traits<it_type>::value_type &element) { return element != search_value; }).first;
 	}
 
 
@@ -216,7 +218,7 @@ namespace std
 	template <plf::hive_forward_iterator_concept it_type, typename binary_op>
 	[[nodiscard]] constexpr it_type find_if(const it_type first, const it_type last, binary_op operation)
 	{
-		return plf::for_each_while(first, last, [operation](it_type::value_type &element) { return !operation(element); }).first;
+		return plf::for_each_while(first, last, [&operation](typename std::iterator_traits<it_type>::value_type &element) { return !operation(element); }).first;
 	}
 
 
@@ -224,7 +226,7 @@ namespace std
 	template <plf::hive_forward_iterator_concept it_type, typename binary_op>
 	[[nodiscard]] constexpr it_type find_if_not(const it_type first, const it_type last, binary_op operation)
 	{
-		return plf::for_each_while(first, last, [operation](it_type::value_type &element) { return operation(element); }).first;
+		return plf::for_each_while(first, last, [&operation](typename std::iterator_traits<it_type>::value_type &element) { return operation(element); }).first;
 	}
 
 	// Same strategies as above can be used to create optimal visit()-oriented versions of most sequence algorithms in <algorithm>
@@ -528,7 +530,7 @@ private:
 	{
 		if (size != 0)
 		{
-			#ifdef PLF_EXCEPTIONS_SUPPORT
+			#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
 				try
 				{
 					reserve(size);
@@ -719,7 +721,7 @@ public:
 
 		if (fill_number != 0)
 		{
-			#ifdef PLF_EXCEPTIONS_SUPPORT
+			#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
 				try
 				{
 					reserve(fill_number);
@@ -779,7 +781,7 @@ public:
 	{
 		check_capacities_conformance(block_limits);
 
-		#ifdef PLF_EXCEPTIONS_SUPPORT
+		#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
 			try
 			{
 				assign<iterator_type>(first, last);
@@ -854,7 +856,7 @@ public:
 		}
 		else
 		{
-			#ifdef PLF_EXCEPTIONS_SUPPORT
+			#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
 				try
 				{
 					range_insert_slow(std::ranges::begin(rg), std::ranges::end(rg));
@@ -1840,12 +1842,12 @@ private:
 				if (current.group_pointer->no_erasures()) // Copy the run of elements up to the end of current's group, or of the fill, as a plain array
 				{
 					const aligned_pointer_type run_end = (fill_end - end_iterator.element_pointer < current.group_pointer->past_back() - current.element_pointer) ? fill_end : end_iterator.element_pointer + (current.group_pointer->past_back() - current.element_pointer);
-					const_pointer source = pointer_cast<const_pointer>(current.element_pointer);
+					aligned_pointer_type source = current.element_pointer; // stepped in aligned_element_struct units, as sizeof(T) may be smaller
 					const size_type run_length = static_cast<size_type>(run_end - end_iterator.element_pointer);
 
 					for (; end_iterator.element_pointer != run_end; ++end_iterator.element_pointer, ++source)
 					{
-						construct_element(end_iterator.element_pointer, *source);
+						construct_element(end_iterator.element_pointer, *pointer_cast<const_pointer>(source));
 					}
 
 					current.element_pointer += run_length - 1; // Then ++ moves current to the next element, as *current++ would have
@@ -3156,7 +3158,7 @@ public:
 
 	hive & operator = (const hive &source)
 	{
-		assert(&source != this);
+		if (&source == this) return *this;
 
 		if constexpr (std::allocator_traits<allocator_type>::propagate_on_container_copy_assignment::value)
 		{
@@ -3222,7 +3224,7 @@ public:
 	// Move assignment
 	hive & operator = (hive &&source) noexcept(std::allocator_traits<allocator_type>::propagate_on_container_move_assignment::value || std::allocator_traits<allocator_type>::is_always_equal::value)
 	{
-		assert(&source != this);
+		if (&source == this) return *this;
 
 		if constexpr (std::allocator_traits<allocator_type>::propagate_on_container_move_assignment::value || std::allocator_traits<allocator_type>::is_always_equal::value)
 		{	// Note: we need this to be constexpr to avoid warning errors on the potentially-throwing section further down.
@@ -3234,7 +3236,7 @@ public:
 		}
 		else // Allocator isn't propagatable so move/copy elements from source and deallocate the source's blocks - could throw here:
 		{
-			blank();
+			reset(); // destroy and deallocate our existing contents first
 
 			if constexpr (!(std::is_move_constructible<element_type>::value && std::is_move_assignable<element_type>::value))
 			{
@@ -3807,14 +3809,14 @@ private:
 	struct sort_array_constructor
 	{
 		hive &source_hive;
-		pointer destination;
+		pointer &destination; // Reference, so that sort() can see how many elements were constructed if an exception is thrown
 
-		sort_array_constructor(hive &store_hive, const pointer store_destination) noexcept:
+		sort_array_constructor(hive &store_hive, pointer &store_destination) noexcept:
 			source_hive(store_hive),
 			destination(store_destination)
 		{}
 
-		bool operator() (element_type &element) noexcept
+		bool operator() (element_type &element)
 		{
 			if constexpr (!std::is_trivially_copy_constructible<element_type>::value && std::is_nothrow_move_constructible<element_type>::value)
 			{
@@ -3933,23 +3935,6 @@ private:
 
 
 
-	#if defined(PLF_TYPE_TRAITS_SUPPORT) && defined(PLF_MOVE_SEMANTICS_SUPPORT)
-		// Dispatch to copying when possible, otherwise move. The uninitialized
-		// helpers provide cleanup for partially constructed destinations.
-		void sort_array_uninitialized_construct(const iterator first, const iterator last, const pointer destination, const std::true_type)
-		{
-			plf::uninitialized_copy(first, last, destination, static_cast<allocator_type &>(*this));
-		}
-
-
-		void sort_array_uninitialized_construct(const iterator first, const iterator last, const pointer destination, const std::false_type)
-		{
-			plf::uninitialized_move(first, last, destination, static_cast<allocator_type &>(*this));
-		}
-	#endif
-
-
-
 public:
 
 	template <class comparison_function = std::less<element_type>>
@@ -3968,38 +3953,21 @@ public:
 			}
 
 			const pointer end = sort_array + total_size;
+			pointer constructed = sort_array; // advanced by sort_array_constructor, so a partial construction can be cleaned up
 
-			#ifdef PLF_EXCEPTIONS_SUPPORT
-				if constexpr (!(std::is_nothrow_move_constructible<element_type>::value || std::is_nothrow_copy_constructible<element_type>::value))
-				{
-					try
-					{
-						sort_array_uninitialized_construct(begin_iterator, end_iterator, sort_array, std::is_copy_constructible<element_type>());
-					}
-					catch(...)
-					{
-						if (need_to_allocate) std::allocator_traits<allocator_type>::deallocate(*this, sort_array, total_size);
-						throw;
-					}
-				}
-				else
-			#else
-				iterator::visit(begin_iterator, end_iterator, sort_array_constructor(*this, sort_array)); // visit() finds runs of non-erased elements faster than iterating
-			#endif
-
-
-			#ifdef PLF_EXCEPTIONS_SUPPORT
+			#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
 				try
 				{
+					iterator::visit(begin_iterator, end_iterator, sort_array_constructor(*this, constructed));
 					std::sort(sort_array, end, compare); // Even if type is nothrow_assignable, the compare function may throw
 					iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array));
 				}
 				catch(...)
 				{
-					// destroy the temporary:
+					// destroy the temporaries which were constructed:
 					if constexpr (!std::is_trivially_destructible<element_type>::value)
 					{
-						for (pointer current = sort_array; current != end; ++current)
+						for (pointer current = sort_array; current != constructed; ++current)
 						{
 							std::allocator_traits<allocator_type>::destroy(*this, current);
 						}
@@ -4009,6 +3977,7 @@ public:
 					throw;
 				}
 			#else
+				iterator::visit(begin_iterator, end_iterator, sort_array_constructor(*this, constructed));
 				std::sort(sort_array, end, compare);
 				iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array));
 			#endif
@@ -4031,7 +4000,7 @@ public:
 			if (need_to_allocate) sort_array = std::allocator_traits<tuple_allocator_type>::allocate(tuple_allocator, total_size, end_iterator.skipfield_pointer);
 
 
-			#ifdef PLF_EXCEPTIONS_SUPPORT
+			#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
 				try
 				{
 					// Construct pointers to all elements in the sequence:
@@ -4104,7 +4073,7 @@ public:
 
 	void swap(hive &source) noexcept(std::allocator_traits<allocator_type>::propagate_on_container_swap::value || std::allocator_traits<allocator_type>::is_always_equal::value)
 	{
-		assert(&source != this);
+		if (&source == this) return;
 
 		if constexpr (std::is_trivially_copyable<allocator_type>::value && std::allocator_traits<allocator_type>::is_always_equal::value && std::allocator_traits<allocator_type>::propagate_on_container_move_assignment::value && std::is_trivially_copyable<group_pointer_type>::value) // if pointer types are trivial we can just copy using memcpy - avoids constructors/destructors etc and is faster
 		{
@@ -4216,6 +4185,7 @@ public:
 		friend class hive;
 		friend reverse_iterator;
 		friend const_reverse_iterator;
+		template <bool> friend class hive_iterator; // const/non-const conversions and comparisons access the other specialization
 
 
 		template <plf::hive_iterator_concept it_type, typename distance_type>
@@ -4491,14 +4461,14 @@ public:
 
 			for (group_pointer_type current_group = first.group_pointer;; current_group = current_group->next_group)
 			{
-				const pointer elements = pointer_cast<pointer>(current_group->front()); // const-qualified for const_iterator, so a const hive's elements cannot be modified through f
+				const aligned_pointer_type elements = current_group->front(); // elements are accessed via elements + index, as sizeof(element_type) may differ from sizeof(aligned_element_struct) // const-qualified for const_iterator, so a const hive's elements cannot be modified through f
 				const skipfield_type * const skipfield = std::to_address(current_group->skipfield);
 				const std::size_t end_index = static_cast<std::size_t>(((current_group == last.group_pointer) ? last.element_pointer : current_group->past_back()) - current_group->front());
 				std::size_t index = (current_group == first.group_pointer) ? static_cast<std::size_t>(first.element_pointer - current_group->front()) : *skipfield; // skipfield[0] is 0 or the length of a leading skipblock
 
 				if (current_group->no_erasures()) // Visit the group as a plain array
 				{
-					while (index != end_index && f(elements[index])) ++index;
+					while (index != end_index && f(*pointer_cast<pointer>(elements + index))) ++index;
 				}
 				else
 				{
@@ -4514,7 +4484,7 @@ public:
 						{
 							for (const std::size_t word_end = index + nodes_per_word; index != word_end; ++index)
 							{
-								if (!f(elements[index])) return visit_result(current_group, index, f);
+								if (!f(*pointer_cast<pointer>(elements + index))) return visit_result(current_group, index, f);
 							}
 						}
 						else
@@ -4522,7 +4492,7 @@ public:
 							for (std::uint64_t remaining = non_erased; remaining != 0; remaining &= remaining - 1) // Visit each non-erased node, lowest first
 							{
 								const std::size_t element_index = index + static_cast<std::size_t>(std::countr_zero(remaining)) / node_bits;
-								if (!f(elements[element_index])) return visit_result(current_group, element_index, f);
+								if (!f(*pointer_cast<pointer>(elements + element_index))) return visit_result(current_group, element_index, f);
 							}
 
 							index += static_cast<std::size_t>(64 - std::countl_zero(non_erased)) / node_bits; // One past the last non-erased node
@@ -4531,7 +4501,7 @@ public:
 						index += skipfield[index]; // Skip the skipblock which starts there, if any
 					}
 
-					while (index < end_index && f(elements[index])) // The remaining nodes, via the skipfield, as operator ++ does
+					while (index < end_index && f(*pointer_cast<pointer>(elements + index))) // The remaining nodes, via the skipfield, as operator ++ does
 					{
 						index += skipfield[++index];
 					}
@@ -4850,6 +4820,7 @@ public:
 					iterator1.group_pointer = iterator1.group_pointer->next_group;
 				}
 
+				iterator1.element_pointer = iterator1.group_pointer->front() + *(iterator1.group_pointer->skipfield);
 				iterator1.skipfield_pointer = iterator1.group_pointer->skipfield + *(iterator1.group_pointer->skipfield);
 			}
 
@@ -4887,7 +4858,7 @@ public:
 	class hive_reverse_iterator
 	{
 	protected:
-		iterator current;
+		hive_iterator<is_const_r> current;
 
 	public:
 		struct hive_iterator_tag {};
@@ -4900,6 +4871,7 @@ public:
 		typedef typename std::conditional<is_const_r, typename hive::const_reference, typename hive::reference>::type	reference;
 
 		friend class hive;
+		template <bool> friend class hive_reverse_iterator; // const/non-const conversions access current
 
 		template <plf::hive_iterator_concept it_type, typename distance_type>
 		friend constexpr void std::advance(it_type &it, const distance_type distance);
@@ -5014,14 +4986,14 @@ public:
 
 		reference operator * () const noexcept
 		{
-			return *--iterator(current);
+			return *--hive_iterator<is_const_r>(current);
 		}
 
 
 
 		pointer operator -> () const noexcept
 		{
-			return &*--iterator(current);
+			return &*--hive_iterator<is_const_r>(current);
 		}
 
 
