@@ -20,7 +20,6 @@
 
 #ifndef PLF_HIVE_H
 #define PLF_HIVE_H
-#define __cpp_lib_hive
 
 
 #include <algorithm> // std::sort, std::swap
@@ -210,7 +209,7 @@ namespace std
 	template <plf::hive_forward_iterator_concept it_type, typename value_type>
 	[[nodiscard]] constexpr it_type find(const it_type first, const it_type last, const value_type &search_value)
 	{
-		return plf::for_each_while(first, last, [&search_value](typename std::iterator_traits<it_type>::value_type &element) { return element != search_value; }).first;
+		return plf::for_each_while(first, last, [&search_value](const typename std::iterator_traits<it_type>::value_type &element) { return element != search_value; }).first;
 	}
 
 
@@ -218,7 +217,7 @@ namespace std
 	template <plf::hive_forward_iterator_concept it_type, typename binary_op>
 	[[nodiscard]] constexpr it_type find_if(const it_type first, const it_type last, binary_op operation)
 	{
-		return plf::for_each_while(first, last, [&operation](typename std::iterator_traits<it_type>::value_type &element) { return !operation(element); }).first;
+		return plf::for_each_while(first, last, [&operation](const typename std::iterator_traits<it_type>::value_type &element) { return !operation(element); }).first;
 	}
 
 
@@ -226,7 +225,7 @@ namespace std
 	template <plf::hive_forward_iterator_concept it_type, typename binary_op>
 	[[nodiscard]] constexpr it_type find_if_not(const it_type first, const it_type last, binary_op operation)
 	{
-		return plf::for_each_while(first, last, [&operation](typename std::iterator_traits<it_type>::value_type &element) { return operation(element); }).first;
+		return plf::for_each_while(first, last, [&operation](const typename std::iterator_traits<it_type>::value_type &element) { return operation(element); }).first;
 	}
 
 	// Same strategies as above can be used to create optimal visit()-oriented versions of most sequence algorithms in <algorithm>
@@ -472,8 +471,7 @@ private:
 	static constexpr skipfield_type block_capacity_default_min() noexcept
 	{
 		const skipfield_type adaptive_size = static_cast<skipfield_type>(((sizeof(hive) + sizeof(group)) * 2) / sizeof(aligned_element_struct));
-		const skipfield_type max_block_capacity = block_capacity_default_max(); // Necessary to check against in situations with > 64bit pointer sizes and small sizeof(T)
-		return std::max(static_cast<skipfield_type>(8), std::min(adaptive_size, max_block_capacity));
+		return std::max(static_cast<skipfield_type>(8), std::min(adaptive_size, block_capacity_default_max())); // Necessary to check against in situations with > 64bit pointer sizes and small sizeof(T)
 	}
 
 
@@ -1015,6 +1013,7 @@ private:
 	void deallocate_group(const group_pointer_type the_group) noexcept
 	{
 		std::allocator_traits<aligned_struct_allocator_type>::deallocate(aligned_struct_allocator, the_group->elements, get_aligned_block_capacity(the_group->capacity));
+		std::allocator_traits<group_allocator_type>::destroy(group_allocator, the_group); // In case of allocator using fancy pointers *sigh*
 		std::allocator_traits<group_allocator_type>::deallocate(group_allocator, the_group, 1);
 	}
 
@@ -1454,29 +1453,50 @@ private:
 
 	// Allocator-aware uninitialized_copy/move/fill_n - C++20-and-above-only adaptations of the equivalent functions in plf_tools, with an assumption of a non-empty copy/fill size:
 
-	// Template to check whether an allocator has a custom construct function, or just relies on allocator_traits (eg. std::allocator since C++20):
-	template<typename alloc_type, typename = std::void_t<>>
+	// Template to check whether an allocator has a custom construct function, or just relies on allocator_traits.
+	// Tests the actual destination pointer and construction argument types.
+	template<typename alloc_type, typename pointer_type, typename argument_type, typename = std::void_t<>>
 	struct allocator_has_construct : std::false_type {};
 
-	// Tests for dummy type int:
-	template<typename alloc_type>
-	struct allocator_has_construct< alloc_type, std::void_t<decltype(std::declval<alloc_type&>().construct(std::declval<int*>(), std::declval<int>()))> > : std::true_type {};
+	template<typename alloc_type, typename pointer_type, typename argument_type>
+	struct allocator_has_construct<alloc_type, pointer_type, argument_type,
+		std::void_t<decltype(
+			std::declval<alloc_type &>().construct(std::declval<pointer_type>(), std::declval<argument_type>())
+		)>
+	> : std::true_type {};
 
 
 
-	template <class iterator_type2>
-	void uninitialized_copy(iterator begin, const iterator end, iterator_type2 destination)
+	template <class iterator_type, class iterator_type2>
+	void uninitialized_copy(iterator_type begin, const iterator_type end, iterator_type2 destination)
 	{
-		if constexpr (!allocator_has_construct<allocator_type>::value) // If allocator has no construct method, we can take advantage of optimized routines for POD types in library implementation:
-		{
+		if constexpr (!allocator_has_construct<allocator_type, decltype(std::to_address(std::declval<iterator_type2>())), decltype(*std::declval<iterator_type &>())>::value)
+		{ // If allocator has no matching construct method, use the optimized standard routine
 			std::uninitialized_copy(begin, end, destination);
 		}
 		else
 		{
-			do
-			{
-				construct_element(destination++, *begin);
-			} while (++begin != end);
+			#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
+				iterator_type2 current = destination;
+
+				try
+				{
+					for (; begin != end; ++begin, ++destination)
+					{
+						construct_element(destination, *begin);
+					}
+				}
+				catch(...)
+				{
+					for (; current != destination; ++current) destroy_element(pointer_cast<aligned_pointer_type>(current));
+					throw;
+				}
+			#else
+				for (; begin != end; ++begin, ++destination)
+				{
+					construct_element(destination, *begin);
+				}
+			#endif
 		}
 	}
 
@@ -1485,16 +1505,33 @@ private:
 	template <class element_type2, typename pointer_type>
 	void uninitialized_fill_n(pointer_type begin, std::size_t size, const element_type2 &element)
 	{
-		if constexpr (!allocator_has_construct<allocator_type>::value)
+		if constexpr (!allocator_has_construct<allocator_type, decltype(std::to_address(std::declval<pointer>())), decltype(element)>::value)
 		{
 			std::uninitialized_fill_n(begin, size, element);
 		}
 		else
 		{
-			do
-			{
-				construct_element(begin++, element);
-			} while (--size != 0);
+			#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
+				pointer_type current = begin;
+
+				try
+				{
+					for (; size != 0; ++begin, --size)
+					{
+						construct_element(begin, *pointer_cast<const_pointer>(&element));
+					}
+				}
+				catch(...)
+				{
+					for (; current != begin; ++current) destroy_element(pointer_cast<aligned_pointer_type>(current));
+					throw;
+				}
+			#else
+				for (; size != 0; ++begin, --size)
+				{
+					construct_element(begin, element);
+				}
+			#endif
 		}
 	}
 
@@ -1579,6 +1616,19 @@ private:
 			if constexpr ((!std::is_copy_constructible<element_type>::value && !std::is_nothrow_move_constructible<element_type>::value) || !std::is_nothrow_copy_constructible<element_type>::value) // to avoid unnecessary codegen
 			{
 				const skipfield_type elements_constructed_before_exception = static_cast<skipfield_type>(current_location - location);
+
+				if (elements_constructed_before_exception == 0)
+				{
+					// restore original begin_iterator, if skipblock was before it:
+					begin_iterator.skipfield_pointer = begin_iterator.group_pointer->skipfield;
+					begin_iterator.element_pointer = begin_iterator.group_pointer->front() + *begin_iterator.skipfield_pointer;
+					begin_iterator.skipfield_pointer += *begin_iterator.skipfield_pointer;
+
+					erasure_groups_head->free_list_head = static_cast<skipfield_type>(location - erasure_groups_head->front());
+					edit_free_list_head(location, prev_free_list_node);
+					return;
+				}
+
 				erasure_groups_head->size += elements_constructed_before_exception;
 				total_size += elements_constructed_before_exception;
 
@@ -1762,7 +1812,9 @@ public:
 
 		if (group_remainder != 0)
 		{
+			end_iterator.group_pointer->next_group = unused_groups_head; // normally fill() is called from fill_unused_groups. An exception within fill when called from here could null the unused_groups head if this is not done
 			fill(element, group_remainder);
+			end_iterator.group_pointer->next_group = nullptr;
 			end_iterator.group_pointer->size += group_remainder;
 
 			if (size == group_remainder) // ie. remaining capacity was >= remaining elements to be filled
@@ -1804,13 +1856,39 @@ private:
 
 
 
+	// These 3 traits basically check to make sure the iterator itself cannot throw via incrementation, dereferencing or accessing the value:
+
+	// Can reading and advancing the source throw?
+	template <class it_type>
+	static constexpr bool has_nothrow_source_step =
+		std::is_same<it_type, iterator>::value || std::is_same<it_type, const_iterator>::value ||
+		std::is_same<it_type, std::move_iterator<iterator> >::value ||
+		noexcept(*std::declval<it_type &>()++);
+
+
+	// Used where elements are constructed
+	template <class it_type>
+	static constexpr bool is_nothrow_constructable_from_source =
+		has_nothrow_source_step<it_type> &&
+		std::is_nothrow_constructible<element_type, decltype(*std::declval<it_type &>()++)>::value &&
+		!allocator_has_construct<allocator_type, element_type *, decltype(*std::declval<it_type &>()++)>::value;
+
+
+	// Used where existing elements are assigned to
+	template <class it_type>
+	static constexpr bool is_nothrow_assignable_from_source =
+		has_nothrow_source_step<it_type> &&
+		std::is_nothrow_assignable<element_type &, decltype(*std::declval<it_type &>()++)>::value;
+
+
+
 	template <class iterator_type>
 	void range_fill(iterator_type &it, const skipfield_type size)
 	{
 		const aligned_pointer_type fill_end = end_iterator.element_pointer + size;
 
 		#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
-			if constexpr ((!std::is_copy_constructible<element_type>::value && !std::is_nothrow_move_constructible<element_type>::value) || !std::is_nothrow_copy_constructible<element_type>::value)
+			if constexpr (!is_nothrow_constructable_from_source<iterator_type> || (!std::is_copy_constructible<element_type>::value && !std::is_nothrow_move_constructible<element_type>::value) || !std::is_nothrow_copy_constructible<element_type>::value)
 			{
 				do
 				{
@@ -1910,7 +1988,7 @@ private:
 		const aligned_pointer_type fill_end = location + size;
 
 		#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
-			if constexpr ((!std::is_copy_constructible<element_type>::value && !std::is_nothrow_move_constructible<element_type>::value) || !std::is_nothrow_copy_constructible<element_type>::value)
+			if constexpr (!is_nothrow_constructable_from_source<iterator_type> || (!std::is_copy_constructible<element_type>::value && !std::is_nothrow_move_constructible<element_type>::value) || !std::is_nothrow_copy_constructible<element_type>::value)
 			{
 				const skipfield_type prev_free_list_node = *pointer_cast<skipfield_pointer_type>(location); // in case of exception, grabbing indexes before free_list node is reused
 
@@ -2058,7 +2136,9 @@ private:
 
 		if (group_remainder != 0)
 		{
+			end_iterator.group_pointer->next_group = unused_groups_head; // normally range_fill() is called from fill_unused_groups, where end_iterator is linked to the unused_groups_head. An exception within range_fill could null the unused_groups list if this line is not present
 			range_fill(it, group_remainder);
+			end_iterator.group_pointer->next_group = nullptr;
 			end_iterator.group_pointer->size += group_remainder;
 
 			if (size == group_remainder)
@@ -2795,7 +2875,7 @@ private:
 						for (const aligned_pointer_type fill_end = current.element_pointer + skipblock_length; current.element_pointer != fill_end; ++current.element_pointer)
 						{
 							#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
-								if constexpr (!std::is_nothrow_copy_constructible<element_type>::value)
+								if constexpr (!is_nothrow_constructable_from_source<iterator_type> || !std::is_nothrow_copy_constructible<element_type>::value)
 								{
 									try
 									{
@@ -2839,7 +2919,7 @@ private:
 					else
 					{
 						#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
-							if constexpr (!std::is_nothrow_copy_assignable<element_type>::value)
+							if constexpr (!is_nothrow_assignable_from_source<iterator_type> || !std::is_nothrow_copy_assignable<element_type>::value)
 							{
 								try
 								{
@@ -3775,6 +3855,9 @@ public:
 
 private:
 
+private:
+
+
 	struct item_index_tuple
 	{
 		pointer original_location;
@@ -3808,23 +3891,24 @@ private:
 	// Used by sort() - copies, or moves if that cannot throw, each element visit() passes it into the sort array:
 	struct sort_array_constructor
 	{
-		hive &source_hive;
-		pointer &destination; // Reference, so that sort() can see how many elements were constructed if an exception is thrown
+		allocator_type &allocator;
+		pointer destination;
 
-		sort_array_constructor(hive &store_hive, pointer &store_destination) noexcept:
-			source_hive(store_hive),
+		sort_array_constructor(allocator_type &store_allocator, const pointer store_destination) noexcept:
+			allocator(store_allocator),
 			destination(store_destination)
 		{}
 
+
 		bool operator() (element_type &element)
 		{
-			if constexpr (!std::is_trivially_copy_constructible<element_type>::value && std::is_nothrow_move_constructible<element_type>::value)
+			if constexpr (!std::is_copy_assignable<element_type>::value || (!std::is_trivially_copy_assignable<element_type>::value && std::is_nothrow_move_assignable<element_type>::value))
 			{
-				source_hive.construct_element(destination++, std::move(element));
+				std::allocator_traits<allocator_type>::construct(allocator, std::to_address(destination++), std::move(element));
 			}
 			else
 			{
-				source_hive.construct_element(destination++, element);
+				std::allocator_traits<allocator_type>::construct(allocator, std::to_address(destination++), element);
 			}
 
 			return true;
@@ -3844,7 +3928,7 @@ private:
 
 		bool operator() (element_type &element)
 		{
-			if constexpr (!std::is_trivially_copy_assignable<element_type>::value && std::is_nothrow_move_assignable<element_type>::value)
+			if constexpr(!std::is_copy_assignable<element_type>::value || (!std::is_trivially_copy_assignable<element_type>::value && std::is_nothrow_move_assignable<element_type>::value))
 			{
 				element = std::move(*source++);
 			}
@@ -3872,12 +3956,21 @@ private:
 			index(0)
 		{}
 
-		bool operator() (element_type &element) noexcept
+		bool operator() (element_type &element) // Not noexcept since custom allocator construct function could throw
 		{
-			std::allocator_traits<tuple_allocator_type>::construct(tuple_allocator, tuple_pointer++, std::addressof(element), index++);
+			std::allocator_traits<tuple_allocator_type>::construct(tuple_allocator, std::to_address(tuple_pointer++), &element, index++);
 			return true;
 		}
 	};
+
+
+
+	template <typename the_type>
+	the_type * align_forward(the_type *ptr, std::size_t alignment) const noexcept
+	{
+	    const std::uintptr_t mask = alignment - 1;
+	    return reinterpret_cast<the_type *>((reinterpret_cast<std::uintptr_t>(ptr) + mask) & ~mask);
+	}
 
 
 
@@ -3885,20 +3978,20 @@ private:
 	template <class the_type>
 	aligned_pointer_type get_free_space() const noexcept
 	{
-		const size_type number_of_elements_needed = ((total_size * sizeof(the_type)) + sizeof(aligned_element_struct) - 1) / sizeof(aligned_element_struct); // rounding up
+		const size_type number_of_elements_needed = (((total_size + (alignof(the_type) > alignof(aligned_element_struct))) * sizeof(the_type)) + sizeof(aligned_element_struct) - 1) / sizeof(aligned_element_struct); // rounding up, add one in case of alignment issues
 
 		if (number_of_elements_needed < max_block_capacity)
 		{
 			if (static_cast<size_type>(end_iterator.group_pointer->past_back() - end_iterator.element_pointer) >= number_of_elements_needed)
 			{ // there is enough space at the back of the back block
-				return end_iterator.element_pointer;
+				return align_forward(end_iterator.element_pointer, alignof(the_type));
 			}
 
 			for (group_pointer_type current = unused_groups_head; current != nullptr; current = current->next_group)
 			{
 				if (current->capacity >= number_of_elements_needed)
-				{ // there is enough space in one of the unused blocks
-					return current->front();
+				{ // ie. there is enough space in one of the unused blocks
+					return align_forward(current->front(), alignof(the_type));
 				}
 			}
 		}
@@ -3908,7 +4001,7 @@ private:
 
 
 
-	void sort_via_tuples(tuple_pointer_type sort_array, const tuple_pointer_type end)
+	void sort_via_tuples(tuple_pointer_type sort_array, const tuple_pointer_type end, std::true_type)
 	{
 		size_type index = 0;
 
@@ -3935,100 +4028,137 @@ private:
 
 
 
+	void sort_via_tuples(tuple_pointer_type sort_array, const tuple_pointer_type end, std::false_type)
+	{
+		size_type index = 0;
+
+		for (tuple_pointer_type current_tuple = sort_array; current_tuple != end; ++current_tuple, ++index)
+		{
+			if (current_tuple->original_index != index)
+			{
+				element_type end_value = *(current_tuple->original_location);
+				size_type destination_index = index;
+				size_type source_index = current_tuple->original_index;
+
+				do
+				{
+					*(sort_array[destination_index].original_location) = *(sort_array[source_index].original_location);
+					destination_index = source_index;
+					source_index = sort_array[destination_index].original_index;
+					sort_array[destination_index].original_index = destination_index;
+				} while (source_index != index);
+
+				*(sort_array[destination_index].original_location) = end_value;
+			}
+		}
+	}
+
+
+
 public:
+
 
 	template <class comparison_function = std::less<element_type>>
 	void sort(comparison_function compare = comparison_function())
 	{
 		if (total_size < 2) return;
 
-		if constexpr ((std::is_trivially_copyable<element_type>::value || std::is_move_assignable<element_type>::value) && sizeof(element_type) <= sizeof(pointer) * 2) // If element is <= 2 pointers, just copy to an array and sort that then copy back - consumes less memory and may be faster
+		if constexpr ((std::is_trivially_copyable<element_type>::value || std::is_move_assignable<element_type>::value) && sizeof(element_type) <= sizeof(element_type *) * 2) // If element is <= 2 pointers, just copy to an array and sort that then copy back - consumes less memory
 		{
 			pointer sort_array = pointer_cast<pointer>(get_free_space<element_type>());
 			const bool need_to_allocate = (sort_array == nullptr);
-
-			if (need_to_allocate)
-			{
-				sort_array = std::allocator_traits<allocator_type>::allocate(*this, total_size, end_iterator.skipfield_pointer);
-			}
+			if (need_to_allocate) sort_array = std::allocator_traits<allocator_type>::allocate(*this, total_size, end_iterator.skipfield_pointer);
 
 			const pointer end = sort_array + total_size;
-			pointer constructed = sort_array; // advanced by sort_array_constructor, so a partial construction can be cleaned up
 
 			#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
+				if constexpr (std::is_nothrow_move_constructible<element_type>::value && std::is_nothrow_copy_constructible<element_type>::value) // A copy may throw - plf::uninitialized_copy uses std::uninitialized_copy if the allocator has no construct() (eg. std::allocator from C++20), which destroys the copies already made. Otherwise it is the same construction loop as visit() below
+				{
+					iterator::visit(begin_iterator, end_iterator, sort_array_constructor(*this, sort_array)); // visit() finds runs of non-erased elements faster than iterating
+				}
+				else
+				{
+					try
+					{
+						if constexpr (!std::is_copy_constructible<element_type>::value)
+						{
+							uninitialized_copy(std::make_move_iterator(begin_iterator), std::make_move_iterator(end_iterator), sort_array);
+						}
+						else
+						{
+							uninitialized_copy(begin_iterator, end_iterator, sort_array);
+						}
+					}
+					catch (...)
+					{
+						if (need_to_allocate) std::allocator_traits<allocator_type>::deallocate(*this, sort_array, total_size);
+						throw;
+					}
+				}
+
+
 				try
 				{
-					iterator::visit(begin_iterator, end_iterator, sort_array_constructor(*this, constructed));
-					std::sort(sort_array, end, compare); // Even if type is nothrow_assignable, the compare function may throw
-					iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array));
+					std::sort(sort_array, end, compare); // Even if the type is nothrow_assignable, the compare function may throw
+					iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array)); // included in catch in case copying back throws
 				}
 				catch(...)
 				{
-					// destroy the temporaries which were constructed:
-					if constexpr (!std::is_trivially_destructible<element_type>::value)
+					if (!std::is_trivially_destructible<element_type>::value)
 					{
-						for (pointer current = sort_array; current != constructed; ++current)
-						{
-							std::allocator_traits<allocator_type>::destroy(*this, current);
-						}
+						for (pointer current = sort_array; current != end; ++current) std::allocator_traits<allocator_type>::destroy(*this, current);
 					}
 
 					if (need_to_allocate) std::allocator_traits<allocator_type>::deallocate(*this, sort_array, total_size);
 					throw;
 				}
 			#else
-				iterator::visit(begin_iterator, end_iterator, sort_array_constructor(*this, constructed));
+				iterator::visit(begin_iterator, end_iterator, sort_array_constructor(*this, sort_array)); // visit() finds runs of non-erased elements faster than iterating
 				std::sort(sort_array, end, compare);
 				iterator::visit(begin_iterator, end_iterator, sort_array_assigner(sort_array));
 			#endif
 
 
-			if constexpr (!std::is_trivially_destructible<element_type>::value)
+			if (!std::is_trivially_destructible<element_type>::value)
 			{
-				for (pointer current = sort_array; current != end; ++current)
-				{
-					std::allocator_traits<allocator_type>::destroy(*this, current);
-				}
+				for (pointer current = sort_array; current != end; ++current) std::allocator_traits<allocator_type>::destroy(*this, current); // Destroy the temporary copies
 			}
 
 			if (need_to_allocate) std::allocator_traits<allocator_type>::deallocate(*this, sort_array, total_size);
 		}
  		else
-		{
-			item_index_tuple *sort_array = pointer_cast<item_index_tuple *>(get_free_space<item_index_tuple>());
+ 		{
+			tuple_pointer_type sort_array = pointer_cast<tuple_pointer_type>(get_free_space<item_index_tuple>());
 			const bool need_to_allocate = (sort_array == nullptr);
 			if (need_to_allocate) sort_array = std::allocator_traits<tuple_allocator_type>::allocate(tuple_allocator, total_size, end_iterator.skipfield_pointer);
-
 
 			#ifdef PLF_HIVE_EXCEPTIONS_SUPPORT
 				try
 				{
-					// Construct pointers to all elements in the sequence:
+					// Construct pointers to all elements in the sequence (allocator:: class pointers eg "allocator::const_pointer" constructions cannot throw):
 					const tuple_pointer_type tuple_pointer = iterator::visit(begin_iterator, end_iterator, sort_tuple_constructor(tuple_allocator, sort_array)).second.tuple_pointer;
 
-					// Now, sort the pointers by the values they point to:
-					std::sort(sort_array, tuple_pointer, sort_dereferencer<comparison_function>(compare)); // comparator may throw
+					// Now, sort the pointers by the values they point to - comparator may throw:
+					std::sort(sort_array, tuple_pointer, sort_dereferencer<comparison_function>(compare));
 
-					// Sort the actual elements via the tuple array:
-					sort_via_tuples(sort_array, tuple_pointer);
+					// Sort the actual elements via the tuple array - copies may throw:
+		         sort_via_tuples(sort_array, tuple_pointer, std::integral_constant<bool, (!std::is_trivially_copyable<element_type>::value && std::is_move_assignable<element_type>::value) || !std::is_copy_assignable<element_type>::value>());
 				}
 				catch(...)
 				{
-					// destroy the temporary:
 					if (need_to_allocate) std::allocator_traits<tuple_allocator_type>::deallocate(tuple_allocator, sort_array, total_size);
 					throw;
 				}
 			#else
 				const tuple_pointer_type tuple_pointer = iterator::visit(begin_iterator, end_iterator, sort_tuple_constructor(tuple_allocator, sort_array)).second.tuple_pointer;
 				std::sort(sort_array, tuple_pointer, sort_dereferencer<comparison_function>(compare));
-				sort_via_tuples(sort_array, tuple_pointer);
+	         sort_via_tuples(sort_array, tuple_pointer);
 			#endif
 
 
 			if (need_to_allocate) std::allocator_traits<tuple_allocator_type>::deallocate(tuple_allocator, sort_array, total_size);
 		}
 	}
-
 
 
 
@@ -4075,14 +4205,14 @@ public:
 	{
 		if (&source == this) return;
 
-		if constexpr (std::is_trivially_copyable<allocator_type>::value && std::allocator_traits<allocator_type>::is_always_equal::value && std::allocator_traits<allocator_type>::propagate_on_container_move_assignment::value && std::is_trivially_copyable<group_pointer_type>::value) // if pointer types are trivial we can just copy using memcpy - avoids constructors/destructors etc and is faster
+		if constexpr (std::is_standard_layout<hive>::value && std::allocator_traits<allocator_type>::is_always_equal::value && std::allocator_traits<allocator_type>::propagate_on_container_swap::value && std::is_trivially_destructible<group_pointer_type>::value && std::is_trivially_copyable<group_pointer_type>::value) // if pointer types are trivial we can just copy using memcpy - avoids constructors/destructors etc and is faster. Note: is_standard_layout implies allocator is empty
 		{
 			char temp[sizeof(hive)];
 			std::memcpy(static_cast<void *>(&temp), static_cast<void *>(this), sizeof(hive));
 			std::memcpy(static_cast<void *>(this), static_cast<void *>(&source), sizeof(hive));
 			std::memcpy(static_cast<void *>(&source), static_cast<void *>(&temp), sizeof(hive));
 		}
-		else if constexpr (std::is_move_assignable<group_pointer_type>::value && std::is_move_constructible<group_pointer_type>::value)
+		else if constexpr (std::is_move_assignable<group_pointer_type>::value && std::is_move_constructible<group_pointer_type>::value && !(std::allocator_traits<allocator_type>::propagate_on_container_swap::value && !std::allocator_traits<allocator_type>::is_always_equal::value))
 		{
 			hive temp(std::move(source));
 			source = std::move(*this);
@@ -4455,7 +4585,7 @@ public:
 			assert (first < last);
 
 			constexpr bool scan_words = std::endian::native == std::endian::little; // Node order within a loaded word is only known for little-endian
-			constexpr std::size_t node_bits = sizeof(skipfield_type) * 8, nodes_per_word = sizeof(std::uint64_t) / sizeof(skipfield_type);
+			constexpr std::size_t node_bits = std::numeric_limits<skipfield_type>::digits, nodes_per_word = sizeof(std::uint64_t) / sizeof(skipfield_type);
 			constexpr std::uint64_t low_bits = (~std::uint64_t(0) / std::numeric_limits<skipfield_type>::max()) * (std::numeric_limits<skipfield_type>::max() >> 1); // 0x7F7F... or 0x7FFF...
 			constexpr std::uint64_t top_bits = ~low_bits; // The top bit of every node
 
@@ -4820,7 +4950,6 @@ public:
 					iterator1.group_pointer = iterator1.group_pointer->next_group;
 				}
 
-				iterator1.element_pointer = iterator1.group_pointer->front() + *(iterator1.group_pointer->skipfield);
 				iterator1.skipfield_pointer = iterator1.group_pointer->skipfield + *(iterator1.group_pointer->skipfield);
 			}
 
@@ -4829,7 +4958,7 @@ public:
 			{
 				distance += iterator2.skipfield_pointer - iterator1.skipfield_pointer;
 			}
- 			else if (iterator2.group_pointer->next_group != nullptr && iterator1.element_pointer == iterator2.group_pointer->first_element() && iterator2.element_pointer + 1 + *(iterator2.skipfield_pointer + 1) == iterator2.group_pointer->past_back()) // ie. if iterator2 is not in the back block, iterator1 is at beginning of block (have to check this in case first and last are in the same block to begin with) and iterator2 is last element in the block. This check can't be used for the back block, as iterator2 may be end() there, which isn't an element, and if end() is at the end of a full back block, skipfield_pointer + 1 is past the skipfield.
+ 			else if (iterator2.group_pointer->next_group != nullptr && iterator1.skipfield_pointer == (iterator2.group_pointer->skipfield + *(iterator2.group_pointer->skipfield)) && iterator2.element_pointer + 1 + *(iterator2.skipfield_pointer + 1) == iterator2.group_pointer->past_back()) // ie. if iterator2 is not in the back block, iterator1 is at beginning of block (have to check this in case first and last are in the same block to begin with) and iterator2 is last element in the block. This check can't be used for the back block, as iterator2 may be end() there, which isn't an element, and if end() is at the end of a full back block, skipfield_pointer + 1 is past the skipfield.
 			{
 				distance += static_cast<difference_type>(iterator2.group_pointer->size) - 1;
 			}
@@ -5110,7 +5239,7 @@ struct hive_eq_to
 		value(store_value)
 	{}
 
-	bool operator() (const element_type &compare_value) const noexcept
+	bool operator() (const element_type &compare_value) const
 	{
 		return value == compare_value;
 	}
